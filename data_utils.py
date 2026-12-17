@@ -117,3 +117,35 @@ def load_df_several(scale, features, zone="SPF", clinical=("SEX", "AGE", "LESION
             table = df[["EFF"] + list(clinical)]
         table = table.join(df.loc[df["indicator"] == 1, "feature"].rename(name))   # no nodes in the region: missing
     return table.dropna()
+
+
+def scatter_with_fit(ax, x, y, line_label="", highlight=None, highlight_label="", other_label="",
+                     title="", xlabel="", ylabel=""):
+    """
+    Scatter of y against x with its least-squares line, on an existing axis.
+
+    ax              : the matplotlib axis to draw on
+    x, y            : 1-D arrays of the same length
+    line_label      : legend text for the line (e.g. the correlations)
+    highlight       : optional boolean array, same length as x: True points in red, False in grey
+    highlight_label : legend text for the red points; other_label for the grey ones
+    title, xlabel, ylabel : axis texts
+    """
+    import numpy as np
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if highlight is None:
+        ax.scatter(x, y, s=12, alpha=0.7)
+    else:
+        highlight = np.asarray(highlight, bool)
+        for selected, colour, name in [(highlight, "tab:red", highlight_label), (~highlight, "0.6", other_label)]:
+            if selected.any():
+                ax.scatter(x[selected], y[selected], s=12, alpha=0.7, color=colour, label=name)
+    slope, intercept = np.polyfit(x, y, 1)
+    line = np.linspace(x.min(), x.max(), 2)
+    ax.plot(line, intercept + slope * line, "k-", label=line_label)
+    ax.legend(fontsize=8, frameon=False, loc="best")
+    ax.set_title(title, fontsize=9)
+    ax.set_xlabel(xlabel, fontsize=8)
+    ax.set_ylabel(ylabel, fontsize=8)
+    ax.spines[["top", "right"]].set_visible(False)
+    return ax
