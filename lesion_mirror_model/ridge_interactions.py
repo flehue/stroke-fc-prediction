@@ -17,10 +17,11 @@ THE MODELS (ridge regression: every column standardized and penalized, the penal
 
 THE TESTS
     Out-of-sample R2 of each model: predict every patient with a model fitted on all the OTHER patients (leave one
-    out). Each model is compared with the previous one: gain = its R2 - the previous R2.
-    p for the features (model 2 vs 1): patients swap their whole set of features (shuffle), N_SHUFFLES times.
-    p for the interactions (model 3 vs 2): the interactions are rebuilt with the side labels shuffled between
-    patients (features and SIDE stay as they are), N_SHUFFLES times.
+    out). Models 2 and 3 are each compared with the clinical model: gain = their R2 - the R2 of model 1.
+    p: patients swap their whole set of features (shuffle) and, in model 3, the SIDE x feature terms are rebuilt
+    from the swapped features with each patient's own side; recompute the gain, N_SHUFFLES times. So the question
+    is whether the features (model 2), or the features used differently by side (model 3), add anything to the
+    clinical variables.
     A gain of 0 or less is not shuffled (it is not a finding): its p is set to 1. With N_SHUFFLES = 0 no p is
     computed.
 
@@ -28,23 +29,26 @@ THE BETAS (fitted on everyone, NOT the test): one table, a row per variable and 
     column. For model 3, a bootstrap 95% interval (patients resampled with replacement N_BOOT times, the model
     refitted each time) and each feature's slope in left and in right lesions.
 
-THE FIGURE: (A) out-of-sample R2 of the three models, with the gains; (B) each real gain against the shuffled
-    gains; (C) the betas of the features and of the interactions in model 3, with their bootstrap.
+THE FIGURE (2 x 2): (A) out-of-sample R2 of the three models, with the gains over the clinical model; (B) each
+    real gain against the shuffled gains; (C, D) the model 3 betas with their bootstrap, on the same scale, one row
+    per feature: its own beta (C, its average effect over both hemispheres) and its SIDE x feature beta (D, right vs
+    left). The top row of C is SIDE's own beta (do right lesions recover more or less, overall).
 """
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 from matplotlib import pyplot as plt
 from sklearn.linear_model import RidgeCV
 from sklearn.metrics import r2_score
 from sklearn.model_selection import LeaveOneOut
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-import sys;sys.path.append("../")
+from sys import path;path.append("../")
 from data_utils import load_atlas, load_clinical, load_df_several, load_overlap
 
 #SETTINGS
-SCALE = "NIHSS"             # "NIHSS" or "BARTHEL"
-OUTCOME = "ALT"               # "EFF", or "ALT" (discharge score; the admission score ING joins the clinical block)
+SCALE = "BARTHEL"             # "NIHSS" or "BARTHEL"
+OUTCOME =       "EFF"         # "EFF", or "ALT" (discharge score; the admission score ING joins the clinical block)
 CLINICAL = ["SEX", "AGE", "LESION_VOLUME"]   # clinical variables, in every model
 
 FEATURES = [                # (column name, file in input_data/, region, subtract healthy)
@@ -57,6 +61,7 @@ FEATURES = [                # (column name, file in input_data/, region, subtrac
 ALPHAS = np.logspace(-2, 4, 40)   # penalties ridge chooses from (small = almost ordinary regression)
 N_SHUFFLES = 200            # shuffles for each permutation p (0 skips them)
 N_BOOT = 200               # bootstrap resamples for the betas of model 3
+N_JOBS = 10                 # cores: the shuffles, the bootstrap and the three models run in parallel
 
 #%% STEP 1. The data: one row per patient
 df = load_df_several(SCALE, FEATURES, clinical=CLINICAL)
@@ -90,7 +95,7 @@ MODELS["model 3, + interactions"] = MODELS["model 2, + features"] + PRODUCTS
 print(f"STEP 1: {SCALE} {OUTCOME}, {len(df)} patients ({np.sum(df['SIDE'] < 0)} left, {np.sum(df['SIDE'] > 0)} right)")
 
 
-#%% STEP 2. Out-of-sample R2 of the three models, and the gain of each over the previous one
+#%% STEP 2. Out-of-sample R2 of the three models, and the gain of models 2 and 3 over the clinical model
 def make_model():
     """Standardize every column (so the penalty treats them the same), then ridge regression with the penalty
     chosen among ALPHAS by leave-one-out on the patients it is fitted on."""
@@ -108,22 +113,33 @@ def out_of_sample_r2(X, y):
 
 y = df[OUTCOME].to_numpy()
 X = {name: df[columns].to_numpy(float) for name, columns in MODELS.items()}
-r2 = {name: out_of_sample_r2(X[name], y) for name in MODELS}
+r2 = dict(zip(MODELS, Parallel(n_jobs=min(N_JOBS, 3))(delayed(out_of_sample_r2)(X[name], y) for name in MODELS)))
 names_models = list(MODELS)
-gain = {names_models[k]: r2[names_models[k]] - r2[names_models[k - 1]] for k in (1, 2)}
+clinical, with_features, with_interactions = names_models
+gain = {name: r2[name] - r2[clinical] for name in (with_features, with_interactions)}
 
 rng = np.random.default_rng(0)
-null, p = {}, {}
-for k in (1, 2):
-    name, previous = names_models[k], names_models[k - 1]
-    null[name] = []
-    if N_SHUFFLES > 0 and gain[name] > 0:
-        for _ in range(N_SHUFFLES):
-            if k == 1:                                            # features: patients swap their whole set
-                X_shuffled = np.column_stack([X[previous], df[FEATURE_NAMES].to_numpy(float)[rng.permutation(len(y))]])
-            else:                                                 # interactions: rebuilt with the side shuffled
-                X_shuffled = np.column_stack([X[previous], interactions(rng.permutation(df["SIDE"].to_numpy()))])
-            null[name].append(out_of_sample_r2(X_shuffled, y) - r2[previous])
+features_raw, side = df[FEATURE_NAMES].to_numpy(float), df["SIDE"].to_numpy()
+null = {name: [] for name in gain}
+to_shuffle = [name for name in gain if gain[name] > 0]
+
+
+def shuffled_gains(swap):
+    """The gain over the clinical model of each model in to_shuffle when patient i gets patient swap[i]'s
+    features (and, in model 3, the SIDE x feature terms rebuilt from them with each patient's own side)."""
+    shuffled = {with_features: np.column_stack([X[clinical], features_raw[swap]]),
+                with_interactions: np.column_stack([X[clinical], features_raw[swap],
+                                                    standardized.to_numpy()[swap] * side[:, None]])}
+    return [out_of_sample_r2(shuffled[name], y) - r2[clinical] for name in to_shuffle]
+
+
+if N_SHUFFLES > 0 and to_shuffle:
+    swaps = [rng.permutation(len(y)) for _ in range(N_SHUFFLES)]  # drawn here, so the result is reproducible
+    results = np.array(Parallel(n_jobs=N_JOBS)(delayed(shuffled_gains)(swap) for swap in swaps))
+    for j, name in enumerate(to_shuffle):
+        null[name] = list(results[:, j])
+p = {}
+for name in gain:
     null[name] = np.array(null[name])
     if gain[name] <= 0:
         p[name] = 1.0                                             # not a finding: not shuffled
@@ -133,7 +149,7 @@ for k in (1, 2):
         p[name] = np.nan                                          # N_SHUFFLES = 0: not computed
 
 table_r2 = pd.DataFrame({"R2 (leave one out)": r2,
-                         "gain over previous": {name: gain.get(name, np.nan) for name in MODELS},
+                         "gain over clinical": {name: gain.get(name, np.nan) for name in MODELS},
                          "p": {name: p.get(name, np.nan) for name in MODELS}})
 print("\nSTEP 2: out-of-sample R2 (p: permutation, 1 when the gain is 0 or less, blank when N_SHUFFLES = 0)")
 print(table_r2.round(4).to_string(na_rep=""))
@@ -146,7 +162,13 @@ table_b = table_b.loc[MODELS["model 3, + interactions"]]           # the variabl
 full = MODELS["model 3, + interactions"]
 X_full, n = X["model 3, + interactions"], len(y)
 boot_rng = np.random.default_rng(1)
-boot = np.array([make_model().fit(X_full[b], y[b])[-1].coef_ for b in (boot_rng.integers(0, n, n) for _ in range(N_BOOT))])
+def resample_betas(rows):
+    """The model 3 betas refitted on one bootstrap sample of patients."""
+    return make_model().fit(X_full[rows], y[rows])[-1].coef_
+
+
+samples = [boot_rng.integers(0, n, n) for _ in range(N_BOOT)]     # drawn here, so the result is reproducible
+boot = np.array(Parallel(n_jobs=N_JOBS)(delayed(resample_betas)(rows) for rows in samples))
 low, high = np.percentile(boot, [2.5, 97.5], axis=0)
 table_b["model 3, bootstrap 95%"] = [f"{a:+.4f} to {b:+.4f}" for a, b in zip(low, high)]
 print("\nSTEP 3: betas per SD of each column, fitted on everyone")
@@ -163,48 +185,58 @@ print(f"\n        slope of {OUTCOME} per SD of each feature, by side (model 3)")
 print(slopes.to_string(float_format=lambda v: f"{v:+.4f}"))
 
 #%% Figure
-plt.figure(1, figsize=(17, 5.5))
+plt.figure(1, figsize=(14, 10))
 plt.clf()
-ax = plt.subplot(1, 3, 1)                                         # A. the three R2 and the gains
+ax = plt.subplot(2, 2, 1)                                         # A. the three R2 and the gains
 x = np.arange(3)
 values = [r2[name] for name in MODELS]
 ax.bar(x, values, color=["0.6", "0.4", "tab:blue"], width=0.6)
 for k, value in enumerate(values):
     p_text = f"p = {p[names_models[k]]:.3f}" if k and np.isfinite(p[names_models[k]]) else "p not computed"
     label = f"{value:+.3f}" + (f"\ngain {gain[names_models[k]]:+.3f}, {p_text}" if k else "")
-    ax.text(k, value, label, ha="center", va="bottom" if value >= 0 else "top", fontsize=9)
+    ax.text(k, max(value, 0), label, ha="center", va="bottom", fontsize=9)   # always above the bar or the 0 line
 ax.axhline(0, color="black", lw=0.8)
-ax.set_xticks(x, ["clinical", "+ features", "+ interactions"])
+bottom, top = min(min(values), 0), max(max(values), 0)
+ax.set_ylim(bottom - 0.05 * (top - bottom), top + 0.3 * (top - bottom))   # room for the labels
+ax.set_xticks(x, ["clinical(+side)", "+ features", "+ interactions"])
 ax.set_ylabel("out-of-sample R2")
 ax.set_title(f"A. {OUTCOME} {SCALE}, N = {n}", fontsize=10, loc="left")
 ax.spines[["top", "right"]].set_visible(False)
 
-ax = plt.subplot(1, 3, 2)                                         # B. each real gain against luck
-for name, colour, label in [(names_models[1], "0.5", "features"), (names_models[2], "tab:blue", "interactions")]:
+ax = plt.subplot(2, 2, 2)                                         # B. each real gain against luck
+for name, colour, label in [(with_features, "0.5", "+ features"), (with_interactions, "tab:blue", "+ interactions")]:
     if len(null[name]):
         ax.hist(null[name], bins=30, color=colour, alpha=0.4, label=f"{label}, shuffled")
     p_text = f"p = {p[name]:.3f}" if np.isfinite(p[name]) else "p not computed"
     ax.axvline(gain[name], color=colour, lw=2, label=f"{label}, real gain {gain[name]:+.3f} ({p_text})")
-ax.set_xlabel("gain in out-of-sample R2 over the previous model")
+ax.set_xlabel("gain in out-of-sample R2 over the clinical model")
 ax.set_ylabel("number of shuffles")
 ax.set_title("B. Permutation tests", fontsize=10, loc="left")
 ax.legend(frameon=False, fontsize=8)
 ax.spines[["top", "right"]].set_visible(False)
 
-ax = plt.subplot(1, 3, 3)                                         # C. the betas of model 3 and their bootstrap
-shown = FEATURE_NAMES + PRODUCTS
-index = [full.index(c) for c in shown]
-boxes = ax.boxplot([boot[:, i] for i in index], vert=False, widths=0.6, showfliers=False, patch_artist=True)
-for k, box in enumerate(boxes["boxes"]):
-    box.set_facecolor("0.85" if k < len(FEATURE_NAMES) else "lightsteelblue")
-ax.plot([fit3[-1].coef_[i] for i in index], np.arange(1, len(shown) + 1), "o", color="tab:red", ms=5)
-ax.axhline(len(FEATURE_NAMES) + 0.5, color="0.5", ls="--", lw=0.8)  # features above, interactions below
-ax.axvline(0, color="black", lw=0.8)
-ax.set_yticks(np.arange(1, len(shown) + 1), shown)
-ax.invert_yaxis()
-ax.set_xlabel(f"beta (change in {OUTCOME} per SD of the column)\n"
-              f"red dot: fitted on everyone; box: bootstrap, {N_BOOT} resamples")
-ax.set_title("C. Model 3 betas: features (grey), SIDE x feature (blue)", fontsize=10, loc="left")
-ax.spines[["top", "right"]].set_visible(False)
+labels = ["SIDE (all lesions)"] + FEATURE_NAMES                  # C and D: one row each, same scale
+rows = np.arange(1, len(labels) + 1)
+ax_c = plt.subplot(2, 2, 3)
+ax_d = plt.subplot(2, 2, 4, sharex=ax_c, sharey=ax_c)
+for ax, columns, positions, colours, title in [
+        (ax_c, ["SIDE"] + FEATURE_NAMES, rows, ["wheat"] + ["0.85"] * len(FEATURE_NAMES),
+         "C. SIDE and feature betas (average over both sides)"),
+        (ax_d, PRODUCTS, rows[1:], ["lightsteelblue"] * len(PRODUCTS), "D. SIDE x feature betas (right vs left)")]:
+    index = [full.index(c) for c in columns]
+    boxes = ax.boxplot([boot[:, i] for i in index], positions=positions, vert=False, widths=0.6, showfliers=False,
+                       patch_artist=True)
+    for box, colour in zip(boxes["boxes"], colours):
+        box.set_facecolor(colour)
+    ax.plot([fit3[-1].coef_[i] for i in index], positions, "o", color="tab:red", ms=5)
+    ax.axvline(0, color="black", lw=0.8)
+    ax.set_xlabel(f"beta (change in {OUTCOME} per SD of the column)\n"
+                  f"red dot: fitted on everyone; box: bootstrap, {N_BOOT} resamples", fontsize=9)
+    ax.set_title(title, fontsize=10, loc="left")
+    ax.spines[["top", "right"]].set_visible(False)
+ax_c.set_yticks(rows, labels)
+ax_c.set_ylim(len(labels) + 0.6, 0.4)                             # top to bottom
+ax_d.tick_params(labelleft=False)
 plt.tight_layout()
+plt.savefig(f"ridge_interaction_{SCALE}_{OUTCOME}")
 plt.show()
