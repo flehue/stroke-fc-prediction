@@ -50,13 +50,13 @@ import pandas as pd
 import statsmodels.formula.api as smf
 from matplotlib import pyplot as plt
 from scipy.io import loadmat
-
+from sys import path;path.append("../")
 from data_utils import load_atlas, load_clinical, load_nodal, load_overlap
 
 pd.set_option("display.width", 200)
 
 #SETTINGS: what to test
-SCALE = "BARTHEL"        # "NIHSS" or "BARTHEL"
+SCALE = "NIHSS"        # "NIHSS" or "BARTHEL"
 OUTCOME = "ALT"        # "EFF" effectiveness, or "ALT" discharge score adjusted for the admission score
 MEASURE = "env"        # which FC matrices: "env", "plv" or "cos"
 MOTOR = "neurosynth"   # how motor each node is: "neurosynth" (the meta-analytic map) or a zone name such as "SPF"
@@ -68,9 +68,9 @@ DROP_WORSENED = True  # robustness check: drop patients whose score got worse (A
 N_SHUFFLES = 500
 
 # files
-MATRICES_PATH = f"output/fc_matrices_{MEASURE}.npz"   # from save_fc_matrices.py
-NEUROSYNTH_PATH = "output/m_neurosynth_motor.npy"     # from neurosynth_motor_map.py
-HEALTHY_SC_PATH = "input_data/ANTONIO_20regiones_DET_PROB.mat"
+MATRICES_PATH = f"../input_data/fc_matrices_{MEASURE}.npz"   # from save_fc_matrices.py
+NEUROSYNTH_PATH = "../input_data/m_neurosynth_motor.npy"     # from neurosynth_motor_map.py
+HEALTHY_SC_PATH = "../input_data/ANTONIO_20regiones_DET_PROB.mat"
 
 #%% STEP 1. How motor each node is (m)
 names, zones = load_atlas()

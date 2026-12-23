@@ -36,6 +36,20 @@ FIGURE 2, the LASSO path of model 3 (fitted on everyone): each beta as the penal
     a feature (solid) and its SIDE x feature term (dash-dot) share a colour, clinical variables and SIDE are grey
     and dashed. With OUTCOME = "ALT", ING is in the model but not drawn (it would squash every other line).
 """
+import sys
+
+
+def quiet():
+    """Hide the harmless "ChildProcessError" that Python 3.13 prints when a joblib worker process closes (only
+    that error). Called here and at the start of every function the workers run: each process needs its own."""
+    if not getattr(sys.unraisablehook, "quiet", False):
+        hook = sys.unraisablehook
+        sys.unraisablehook = lambda u: None if isinstance(u.exc_value, ChildProcessError) else hook(u)
+        sys.unraisablehook.quiet = True
+
+
+quiet()
+import os
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
@@ -46,26 +60,39 @@ from sklearn.model_selection import KFold, LeaveOneOut
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sys import path; path.append("../")
+import data_utils
 from data_utils import load_atlas, load_clinical, load_df_several, load_overlap
 
 #SETTINGS
+INPUT_FOLDER = "input_data"     # the data folder next to data_utils.py: "input_data" or "input_data_rerun_22dec"
+
 SCALE = "NIHSS"             # "NIHSS" or "BARTHEL"
 OUTCOME = "ALT"               # "EFF", or "ALT" (discharge score; the admission score ING joins the clinical block)
-CLINICAL = ["SEX", "AGE", "LESION_VOLUME"]   # clinical variables, in every model
+CLINICAL = ["SEX","AGE","LESION_VOLUME"]   # clinical variables, in every model
 
-FEATURES = [                # (column name, file in input_data/, region, subtract healthy)
+FEATURES = [                # (column name, file in INPUT_FOLDER, region, subtract healthy)
     ("FC_lesion", "fc_ns_band5-15", "lesion", False),
     ("FC_mirror", "fc_ns_band5-15", "mirror", False),
+    # ("FC_lesion", "fc_ns_plv", "lesion", False),
+    # ("FC_mirror", "fc_ns_plv", "mirror", False),
     ("entropy_lesion", "entropy_allsubs", "lesion", True),
     ("entropy_mirror", "entropy_allsubs", "mirror", True),
     ("wasserstein_lesion", "wasserstein_allsubs", "lesion", False),
     ("wasserstein_mirror", "wasserstein_allsubs", "mirror", False)]
 N_SHUFFLES = 200            # shuffles for each permutation p (0 skips them; slow: LASSO picks its penalty each fit)
 N_BOOT = 200            # bootstrap resamples for the betas of model 3
-N_JOBS = 10                 # cores: the shuffles, the bootstrap and the three models run in parallel
+N_JOBS = 26                 # cores: the shuffles, the bootstrap and the three models run in parallel
+data_utils.INPUT_DIR = os.path.join(os.path.dirname(data_utils.INPUT_DIR), INPUT_FOLDER)   # every file is read from there
+
+tag_folder = {"input_data":"old",
+              "input_data_rerun_22dec":"new"}[INPUT_FOLDER]
 
 #%% STEP 1. The data: one row per patient
 df = load_df_several(SCALE, FEATURES, clinical=CLINICAL)
+# rows always in the same order (that of fc_ns_band5-15.npz), whichever files FEATURES reads: LassoCV's 5 folds are
+# drawn over row positions, so another order would put other patients in each fold and change every R2 a little
+order = list(np.load(os.path.join(data_utils.INPUT_DIR, "fc_ns_band5-15.npz")).files)
+df = df.loc[[p for p in order if p in df.index] + sorted(set(df.index) - set(order))]
 clin = load_clinical(SCALE)
 df["ALT"] = clin.loc[df.index, f"ALT {SCALE}"]                 # discharge score
 df["ING"] = clin.loc[df.index, f"ING {SCALE}"]                 # admission score
@@ -99,6 +126,7 @@ def make_model():
 def out_of_sample(X, y):
     """Predict each patient with a model fitted on all the others (leave one out). Returns the R2 of all the
     predictions together, and in what share of the fits each column was kept (beta not 0)."""
+    quiet()
     predictions, kept = np.zeros(len(y)), np.zeros(X.shape[1])
     for train, test in LeaveOneOut().split(X):
         model = make_model().fit(X[train], y[train])
@@ -124,6 +152,7 @@ to_shuffle = [name for name in gain if gain[name] > 0]
 def shuffled_gains(swap):
     """The gain over the clinical model of each model in to_shuffle when patient i gets patient swap[i]'s
     features (and, in model 3, the SIDE x feature terms rebuilt from them with each patient's own side)."""
+    quiet()
     shuffled = {with_features: np.column_stack([X[clinical], features_raw[swap]]),
                 with_interactions: np.column_stack([X[clinical], features_raw[swap],
                                                     standardized.to_numpy()[swap] * side[:, None]])}
@@ -163,6 +192,7 @@ boot_rng = np.random.default_rng(1)
 
 def resample_betas(rows):
     """The model 3 betas refitted on one bootstrap sample of patients."""
+    quiet()
     return make_model().fit(X_full[rows], y[rows])[-1].coef_
 
 
@@ -183,6 +213,26 @@ slopes = pd.DataFrame({"left lesions": average - difference / 2, "right lesions"
                       index=FEATURE_NAMES)
 print(f"\n        slope of {OUTCOME} per SD of each feature, by side (model 3)")
 print(slopes.to_string(float_format=lambda v: f"{v:+.4f}"))
+
+#%%
+
+
+
+plt.figure(11)
+plt.clf()
+
+plt.title("final slope per side")
+
+xbars = [0,1,3,4]
+ybars = [slopes.loc["entropy_lesion","left lesions"],
+         slopes.loc["entropy_lesion","right lesions"],
+         slopes.loc["entropy_mirror","left lesions"],
+         slopes.loc["entropy_mirror","right lesions"]]
+plt.bar(xbars,ybars)
+plt.xticks(xbars,["in lesion (L hit)","in lesion (R hit)",
+                  "in mirror (L hit)","in mirror (R hit)"],rotation = 45)
+plt.savefig(f"lasso_interactions_side_betas_entropy_{SCALE}_{OUTCOME}_{tag_folder}")
+plt.show()
 
 #%% Figure 1
 plt.figure(1, figsize=(14, 10))
@@ -241,6 +291,7 @@ ax_c.set_yticks(rows, labels)
 ax_c.set_ylim(len(labels) + 0.6, 0.4)                             # top to bottom
 ax_d.tick_params(labelleft=False)
 plt.tight_layout()
+plt.savefig(f"lasso_interactions_bars_{SCALE}_{OUTCOME}_{tag_folder}")
 plt.show()
 
 #%% Figure 2. The LASSO path of model 3, on everyone
@@ -275,4 +326,60 @@ ax.legend([handles[k] for k in order], [legend_labels[k] for k in order], fontsi
           loc="upper left", bbox_to_anchor=(1.01, 1))
 ax.spines[["top", "right"]].set_visible(False)
 plt.tight_layout()
+plt.savefig(f"lasso_interactions_paths_{SCALE}_{OUTCOME}_{tag_folder}")
 plt.show()
+
+
+#%% Scatter: the betas of the LASSO fitted on everyone (STEP 3) applied to each patient's features (in-sample)
+plt.figure(12, figsize=(6, 10))
+plt.clf()
+for k, name in enumerate([clinical, with_interactions]):
+    scaler, lasso = fits[name][0], fits[name][-1]
+    Z = (df[MODELS[name]].to_numpy(float) - scaler.mean_) / scaler.scale_     # each column standardized, as in the fit
+    fitted = lasso.intercept_ + Z @ lasso.coef_                                 # betas @ features
+    ax = plt.subplot(2, 1, k + 1)
+    # ax.scatter(fitted, y, s=12, alpha=0.7)
+    ax.scatter(y,fitted, s=12, alpha=0.7)
+    lims = [min(y.min(), fitted.min()), max(y.max(), fitted.max())]
+    ax.plot(lims, lims, "k--", lw=1)                                            # identity: perfect prediction
+    bad_mae = np.abs(fitted-y).sum()/len(y)
+    print(f"obs mae = {bad_mae:.4f}")
+    ax.set_title(f"{name}\nin-sample R2 {r2_score(y, fitted):.3f}\nin-sample mae = {bad_mae:.4f}", fontsize=9)
+    ax.set_ylabel(f"betas @ features ({OUTCOME}, fitted on all {len(y)} patients)")
+    ax.set_xlabel(f"observed {OUTCOME} {SCALE}")
+    ax.spines[["top", "right"]].set_visible(False)
+plt.tight_layout()
+plt.savefig(f"lasso_interactions_scatter_{SCALE}_{OUTCOME}_{tag_folder}")
+plt.show()
+
+plt.figure(13, figsize=(6, 10))
+
+ax = plt.subplot(211)
+ax.set_title("residual vs observed")
+diff = fitted-y
+plt.scatter(y,diff)
+ax.set_ylabel("(betas @ features) - (observed)")
+ax.set_xlabel(f"observed {OUTCOME} {SCALE}")
+
+ax = plt.subplot(212)
+ax.set_title("residual vs predicted")
+diff = fitted-y
+plt.scatter(fitted,diff)
+ax.set_ylabel("(betas @ features) - (observed)")
+ax.set_xlabel(f"observed {OUTCOME} {SCALE}")
+
+plt.tight_layout()
+plt.show()
+
+
+
+
+
+
+
+
+
+
+
+
+

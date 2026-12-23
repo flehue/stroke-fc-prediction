@@ -34,6 +34,20 @@ THE FIGURE (2 x 2): (A) out-of-sample R2 of the three models, with the gains ove
     per feature: its own beta (C, its average effect over both hemispheres) and its SIDE x feature beta (D, right vs
     left). The top row of C is SIDE's own beta (do right lesions recover more or less, overall).
 """
+import sys
+
+
+def quiet():
+    """Hide the harmless "ChildProcessError" that Python 3.13 prints when a joblib worker process closes (only
+    that error). Called here and at the start of every function the workers run: each process needs its own."""
+    if not getattr(sys.unraisablehook, "quiet", False):
+        hook = sys.unraisablehook
+        sys.unraisablehook = lambda u: None if isinstance(u.exc_value, ChildProcessError) else hook(u)
+        sys.unraisablehook.quiet = True
+
+
+quiet()
+import os
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
@@ -44,16 +58,20 @@ from sklearn.model_selection import LeaveOneOut
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sys import path;path.append("../")
+import data_utils
 from data_utils import load_atlas, load_clinical, load_df_several, load_overlap
 
 #SETTINGS
-SCALE = "BARTHEL"             # "NIHSS" or "BARTHEL"
-OUTCOME =       "EFF"         # "EFF", or "ALT" (discharge score; the admission score ING joins the clinical block)
+INPUT_FOLDER = "input_data_rerun_22dec"     # the data folder next to data_utils.py: "input_data" or "input_data_rerun_22dec"
+SCALE = "NIHSS"             # "NIHSS" or "BARTHEL"
+OUTCOME = "ALT"         # "EFF", or "ALT" (discharge score; the admission score ING joins the clinical block)
 CLINICAL = ["SEX", "AGE", "LESION_VOLUME"]   # clinical variables, in every model
 
-FEATURES = [                # (column name, file in input_data/, region, subtract healthy)
-    ("FC_lesion", "fc_ns_band5-15", "lesion", False),
-    ("FC_mirror", "fc_ns_band5-15", "mirror", False),
+FEATURES = [                # (column name, file in INPUT_FOLDER, region, subtract healthy)
+    # ("FC_lesion", "fc_ns_band5-15", "lesion", False),
+    # ("FC_mirror", "fc_ns_band5-15", "mirror", False),
+    # ("FC_lesion", "fc_ns_band15-20", "lesion", True),
+    # ("FC_mirror", "fc_ns_band15-20", "mirror", True),
     ("entropy_lesion", "entropy_allsubs", "lesion", True),
     ("entropy_mirror", "entropy_allsubs", "mirror", True),
     ("wasserstein_lesion", "wasserstein_allsubs", "lesion", False),
@@ -62,6 +80,7 @@ ALPHAS = np.logspace(-2, 4, 40)   # penalties ridge chooses from (small = almost
 N_SHUFFLES = 200            # shuffles for each permutation p (0 skips them)
 N_BOOT = 200               # bootstrap resamples for the betas of model 3
 N_JOBS = 10                 # cores: the shuffles, the bootstrap and the three models run in parallel
+data_utils.INPUT_DIR = os.path.join(os.path.dirname(data_utils.INPUT_DIR), INPUT_FOLDER)   # every file is read from there
 
 #%% STEP 1. The data: one row per patient
 df = load_df_several(SCALE, FEATURES, clinical=CLINICAL)
@@ -105,6 +124,7 @@ def make_model():
 def out_of_sample_r2(X, y):
     """Predict each patient with a model fitted on all the others (leave one out), then score all the
     predictions together with R2."""
+    quiet()
     predictions = np.zeros(len(y))
     for train, test in LeaveOneOut().split(X):
         predictions[test] = make_model().fit(X[train], y[train]).predict(X[test])
@@ -127,6 +147,7 @@ to_shuffle = [name for name in gain if gain[name] > 0]
 def shuffled_gains(swap):
     """The gain over the clinical model of each model in to_shuffle when patient i gets patient swap[i]'s
     features (and, in model 3, the SIDE x feature terms rebuilt from them with each patient's own side)."""
+    quiet()
     shuffled = {with_features: np.column_stack([X[clinical], features_raw[swap]]),
                 with_interactions: np.column_stack([X[clinical], features_raw[swap],
                                                     standardized.to_numpy()[swap] * side[:, None]])}
@@ -164,6 +185,7 @@ X_full, n = X["model 3, + interactions"], len(y)
 boot_rng = np.random.default_rng(1)
 def resample_betas(rows):
     """The model 3 betas refitted on one bootstrap sample of patients."""
+    quiet()
     return make_model().fit(X_full[rows], y[rows])[-1].coef_
 
 

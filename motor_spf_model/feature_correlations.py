@@ -57,18 +57,19 @@ from data_utils import load_atlas, load_clinical, load_overlap,scatter_with_fit
 
 #SETTINGS
 SCALE = "NIHSS"           # "NIHSS" or "BARTHEL"
-COVARIATES = []           # e.g. ["SEX", "AGE", "LESION_VOLUME", "ING", "lesion_motor_match"], or [] for none
+COVARIATES = ["SEX","AGE","LESION_VOLUME"]           # e.g. ["SEX", "AGE", "LESION_VOLUME", "ING", "lesion_motor_match"], or [] for none
 MOTOR = "SPF_distance"      # how motor each node is: "neurosynth", a zone name such as "SPF" (graded by wiring),
                           # "SPF_distance" (graded by distance to SPF, from DELAY_PATH),
                           # or "SPF_binary" (1 in SPF, 0 elsewhere: lesion_motor_FC is then the old feature)
-MEASURE = "cos"           # which FC matrices: "env", "plv" or "cos"
+MEASURE = "env"           # which FC matrices: "env", "plv" or "cos"
 MINUS_HEALTHY = False     # True: each node's strength minus its strength in the healthy simulation (the change)
 
 # files
-MATRICES_PATH = f"output/fc_matrices_{MEASURE}.npz"   # from save_fc_matrices.py
-NEUROSYNTH_PATH = "output/m_neurosynth_motor.npy"     # from neurosynth_motor_map.py
-SC_STRENGTH_PATH = "input_data/sc_ns.npz"             # SC node strength of every lesioned connectome + "healthy"
-HEALTHY_SC_PATH = "input_data/ANTONIO_20regiones_DET_PROB.mat"
+folder = "../input_data/"
+MATRICES_PATH = f"{folder}fc_matrices_{MEASURE}.npz"   # from save_fc_matrices.py
+NEUROSYNTH_PATH = f"{folder}m_neurosynth_motor.npy"     # from neurosynth_motor_map.py
+SC_STRENGTH_PATH = f"{folder}sc_ns.npz"             # SC node strength of every lesioned connectome + "healthy"
+HEALTHY_SC_PATH = f"{folder}ANTONIO_20regiones_DET_PROB.mat"
 DELAY_PATH = HEALTHY_SC_PATH   # your 246 x 246 delay or tract-length matrix (.npy, or .mat with DELAY_KEY)
 DELAY_KEY = "Dprob"                   # variable name inside the .mat (ignored for .npy)
 
